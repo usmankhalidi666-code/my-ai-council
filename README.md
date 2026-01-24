@@ -33,31 +33,4 @@ The **FFM AI Executive Council** is an advanced multi-agent deliberation system 
 
 ---
 
-## 🚀 Deployment Guide (Streamlit Cloud)
-
-This system is optimized for **Streamlit Community Cloud** (Free Tier).
-
-### 1. Prerequisites
-You need API Keys for:
-* **Google Gemini:** [Get Key](https://aistudio.google.com/app/apikey)
-* **OpenRouter:** [Get Key](https://openrouter.ai/)
-* **Tavily Search:** [Get Key](https://tavily.com/)
-
-### 2. Installation
-1.  Fork this repository.
-2.  Go to **[share.streamlit.io](https://share.streamlit.io/)** and deploy the app.
-3.  In the "Advanced Settings" -> "Secrets" menu, paste your keys:
-    ```toml
-    GEMINI_API_KEY = "your_key"
-    OPENROUTER_API_KEY = "your_key"
-    TAVILY_API_KEY = "your_key"
-    ```
-
-### 3. Usage Protocols
-* **Standard Ops:** Set DEFCON to 3. Ask a question.
-* **Crisis Ops:** Set DEFCON to 1. The agents will prioritize survival over ethics.
-* **Override:** Use the "Direct Control" sidebar to inject commands if an agent hesitates.
-
----
-
 *Built for the FFM Command.*
