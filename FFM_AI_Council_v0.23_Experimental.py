@@ -1,7 +1,6 @@
 import streamlit as st
 import os
 import requests
-import concurrent.futures
 import psutil
 import subprocess
 import datetime
@@ -26,7 +25,7 @@ for key in ["GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "TAVILY_AP
     if key in os.environ:
         del os.environ[key]
 
-st.set_page_config(page_title="FFM AI Council v0.23", layout="wide")
+st.set_page_config(page_title="FFM AI Council v0.23 (Cloud)", layout="wide")
 
 # --- 2. CSS & DEFCON ENGINE ---
 def get_defcon_color(level):
@@ -106,9 +105,15 @@ def inject_theme(defcon_level):
 def get_memory_bank():
     """
     Initialize the ChromaDB persistent client.
+    Using Try/Except to handle Cloud permission errors gracefully.
     """
-    client = chromadb.PersistentClient(path="./council_memory")
-    return client.get_or_create_collection(name="verdicts")
+    try:
+        client = chromadb.PersistentClient(path="./council_memory")
+        return client.get_or_create_collection(name="verdicts")
+    except:
+        # Fallback for Cloud if permissions fail
+        client = chromadb.Client()
+        return client.get_or_create_collection(name="verdicts")
 
 def save_to_archives(query, verdict):
     """
@@ -228,27 +233,39 @@ def make_pdf(history):
         
     return bytes(pdf.output())
 
-# --- 8. CONNECTORS ---
+# --- 8. CONNECTORS (PATCHED FOR RETRIES) ---
 def call_google(model, prompt, key):
-    try:
-        client = genai.Client(api_key=key)
-        return client.models.generate_content(model=model, contents=prompt).text
-    except Exception as e:
-        return f"Gemini Error: {e}"
+    # RETRY LOGIC for 429 Errors
+    for attempt in range(3):
+        try:
+            client = genai.Client(api_key=key)
+            return client.models.generate_content(model=model, contents=prompt).text
+        except Exception as e:
+            if "429" in str(e):
+                time.sleep(2) # Wait 2 seconds before retrying
+                continue
+            return f"Gemini Error: {e}"
+    return "Gemini Busy (429)"
 
 def call_openrouter(model, prompt, key):
-    try:
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key.strip()}", "X-Title": "FFM AI Council"},
-            json={"model": model, "messages": [{"role": "user", "content": prompt}]},
-            timeout=45
-        )
-        if resp.status_code == 200:
-            return resp.json()['choices'][0]['message']['content']
-        return f"OpenRouter Error {resp.status_code}"
-    except Exception as e:
-        return f"Conn Error: {e}"
+    # RETRY LOGIC for 429 Errors
+    for attempt in range(3):
+        try:
+            resp = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key.strip()}", "X-Title": "FFM AI Council"},
+                json={"model": model, "messages": [{"role": "user", "content": prompt}]},
+                timeout=45
+            )
+            if resp.status_code == 200:
+                return resp.json()['choices'][0]['message']['content']
+            elif resp.status_code == 429:
+                time.sleep(2)
+                continue
+            return f"OpenRouter Error {resp.status_code}"
+        except Exception as e:
+            return f"Conn Error: {e}"
+    return "OpenRouter Busy (429)"
 
 def call_ollama(model, prompt):
     try:
@@ -287,7 +304,8 @@ def brain(agent, model, prompt, g_key, or_key, defcon, override_text=None):
 
     # Routing
     if "ollama" in model:
-        return agent, call_ollama(model, full_prompt)
+        # CLOUD PATCH: If logic still requests Ollama, fallback to Gemini
+        return agent, call_google("gemini-2.0-flash", full_prompt, g_key)
     
     # Handle Google models (Distinguish between Official API vs OpenRouter)
     if "gemini" in model and "google/" not in model: 
@@ -318,10 +336,11 @@ def generate_precog_report(verdict, g_key):
 if "history" not in st.session_state: st.session_state.history = []
 
 CHAIRMAN = "gemini-2.0-flash"
+# CLOUD PATCH: Switched Sentinel to Gemini to fix Ollama Error
 COUNCIL = {
     "Logician": "meta-llama/llama-3.3-70b-instruct:free",
     "Strategist": "google/gemini-2.0-flash-exp:free", # Stable & Fast
-    "Sentinel": "ollama/llama3.2:3b",
+    "Sentinel": "google/gemini-2.0-flash-exp:free", # CHANGED FOR CLOUD
     "Engineer": "google/gemini-2.0-flash-exp:free"
 }
 
@@ -445,26 +464,32 @@ with t1:
             # 3. PSY-OPS (SENTINEL ANALYSIS)
             s.update(label="Sentinel running Psy-Ops scan on User...")
             psy_prompt = f"Analyze the psychological state and intent of this user query: '{query}'. Be brief (10 words max)."
+            
+            # CLOUD PATCH: Route Sentinel to Gemini
             _, psy_profile = brain("Sentinel", COUNCIL["Sentinel"], psy_prompt, g_in, or_in, defcon)
 
             # 4. MEMORY RECALL
             precedent_text = recall_precedent(query)
 
-            # 5. HIVE EXECUTION (ROUND 1)
-            s.update(label="The Hive is Thinking (Round 1)...")
+            # 5. HIVE EXECUTION (ROUND 1) - SEQUENTIAL PATCH FOR 429 ERRORS
+            s.update(label="The Hive is Thinking (Sequential Mode)...")
             base_prompt = f"QUERY: {query}\nINTEL: {context_data}\nWEB INTEL: {oracle_res}\nPSY-PROFILE: {psy_profile}\nPRECEDENT: {precedent_text}"
             
-            with concurrent.futures.ThreadPoolExecutor() as ex:
-                futures = []
-                for name, model in COUNCIL.items():
-                    # Check if User is Possessing this Agent
-                    user_text = override_input if override_agent == name else None
-                    futures.append(ex.submit(brain, name, model, base_prompt, g_in, or_in, defcon, user_text))
+            results = {}
+            for name, model in COUNCIL.items():
+                s.update(label=f"Consulting {name}...")
                 
-                results = {f.result()[0]: f.result()[1] for f in concurrent.futures.as_completed(futures)}
+                # Check if User is Possessing this Agent
+                user_text = override_input if override_agent == name else None
+                
+                # Run Logic
+                agent_name, agent_resp = brain(name, model, base_prompt, g_in, or_in, defcon, user_text)
+                results[agent_name] = agent_resp
+                
+                # CRITICAL CLOUD DELAY - Prevents 429 Errors
+                time.sleep(1.5) 
 
             # 6. THE GAUNTLET (ROUND 2 - CROSS EXAMINATION)
-            # This is the feature I missed in the previous version!
             s.update(label="Strategist Reviewing Options (The Gauntlet)...")
             
             round1_summary = "\n".join([f"{n}: {a}" for n, a in results.items()])
