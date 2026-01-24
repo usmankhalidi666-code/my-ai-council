@@ -1,0 +1,14 @@
+streamlit
+google-genai
+chromadb
+pandas
+matplotlib
+Pillow
+gTTS
+pypdf
+fpdf
+streamlit-mic-recorder
+litellm
+tavily-python
+psutil
+requests
